@@ -1,12 +1,16 @@
-name: VDU Upper Circuit Scanner
+name: VDU Auto Scanner (Morning & Evening)
 
 on:
   schedule:
-    # 4:30 PM IST (Mon-Fri) -> EOD Watchlist Scan
+    # EVENING: 4:30 PM IST (Mon-Fri) -> EOD Watchlist Scan
     - cron: '0 11 * * 1-5'
-    # 9:20 AM IST & 9:35 AM IST (Mon-Fri) -> Morning Confirmation
+
+    # MORNING: 9:20 AM, 9:30 AM, 9:40 AM IST (Mon-Fri) -> Live Confirmation
     - cron: '50 3 * * 1-5'
-    - cron: '5 4 * * 1-5'
+    - cron: '0 4 * * 1-5'
+    - cron: '10 4 * * 1-5'
+
+  # Keeps manual test button available anytime
   workflow_dispatch:
     inputs:
       mode:
@@ -37,14 +41,14 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run Scanner
+      - name: Run Auto Scanner
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           UPSTOX_ACCESS_TOKEN: ${{ secrets.UPSTOX_ACCESS_TOKEN }}
         run: |
           if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            MODE="${{ github.event.inputs.mode }}"
+            MODE="${{ github.event_name == 'workflow_dispatch' && github.event.inputs.mode }}"
           elif [ "${{ github.event.schedule }}" == "0 11 * * 1-5" ]; then
             MODE="eod"
           else
@@ -53,11 +57,11 @@ jobs:
           echo "Running in mode: $MODE"
           python vdu_breakout_scanner.py --mode $MODE
 
-      - name: Commit updated watchlist.json (EOD only)
+      - name: Commit updated watchlist.json (Evening EOD only)
         if: github.event.schedule == '0 11 * * 1-5' || github.event.inputs.mode == 'eod'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add watchlist.json
-          git diff --staged --quiet || git commit -m "Update EOD VDU watchlist"
+          git diff --staged --quiet || git commit -m "Auto-update EOD VDU watchlist"
           git push
