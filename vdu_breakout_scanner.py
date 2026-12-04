@@ -103,13 +103,8 @@ def fetch_upstox_live(watchlist: list[dict]) -> dict[str, dict]:
         return {}
 
 
-def run_eod_scan():
-    """After-market scan: scans ALL NSE EQ stocks for VDU + tight coil."""
-    print(f"[{datetime.now()}] Starting EOD VDU Scan across all NSE EQ stocks...")
-    symbol_map = fetch_nse_symbols()
-    symbols = list(symbol_map.keys())
-    print(f"Loaded {len(symbols)} NSE EQ symbols.")
-
+def scan_symbols_eod(symbol_map: dict[str, str], symbols: list[str]) -> list[dict]:
+    """Core EOD VDU + tight coil scanner used by both Real EOD and Fresh Demo."""
     candidates = []
 
     for i in range(0, len(symbols), BATCH_SIZE):
@@ -162,12 +157,14 @@ def run_eod_scan():
                 if not (DMA50_MIN_DIST <= dma_dist_pct <= DMA50_MAX_DIST):
                     continue
 
+                last_date = df.index[-1].strftime("%Y-%m-%d")
                 score = round((1 - vdu_ratio) * 60 + (1 - range_5d_pct / MAX_5D_RANGE_PCT) * 40, 2)
 
                 candidates.append({
                     "symbol": sym.replace(".NS", ""),
                     "yf_symbol": sym,
                     "isin": symbol_map.get(sym, ""),
+                    "last_date": last_date,
                     "prev_close": round(close, 2),
                     "breakout_level": round(high_5d, 2),
                     "dma_50": round(dma_50, 2),
@@ -180,27 +177,38 @@ def run_eod_scan():
                 continue
 
     candidates.sort(key=lambda x: x["score"], reverse=True)
+    return candidates
+
+
+def run_eod_scan():
+    """REAL After-market scan: scans ALL NSE EQ stocks for fresh VDU + tight coil."""
+    print(f"[{datetime.now()}] Starting FULL EOD VDU Scan across all NSE EQ stocks...")
+    symbol_map = fetch_nse_symbols()
+    symbols = list(symbol_map.keys())
+    print(f"Loaded {len(symbols)} NSE EQ symbols.")
+
+    candidates = scan_symbols_eod(symbol_map, symbols)
     watchlist = candidates[:40]
 
     with open(WATCHLIST_FILE, "w") as f:
         json.dump({"updated_at": datetime.now().isoformat(), "stocks": watchlist}, f, indent=2)
 
     if not watchlist:
-        send_telegram("📉 *EOD VDU Scan:* No NSE stocks matched the strict VDU + coil criteria today.")
+        send_telegram("📉 *EOD VDU Scan:* No NSE stocks matched the strict VDU + coil criteria.")
         return
 
-    lines = [f"🔍 *EOD Pre-Breakout Watchlist (Top {TOP_N} of {len(watchlist)})*"]
+    lines = [f"🔍 *FRESH EOD WATCHLIST (Top {TOP_N} of {len(watchlist)})*"]
     lines.append("_Strict VDU + Tight 5D Coil near 50-DMA_\n")
     for idx, s in enumerate(watchlist[:TOP_N], 1):
         lines.append(
-            f"{idx}. *{s['symbol']}* | Close: ₹{s['prev_close']}\n"
+            f"{idx}. *{s['symbol']}* | Close: ₹{s['prev_close']} (Data: {s['last_date']})\n"
             f"   Breakout > ₹{s['breakout_level']} | 5D Vol: {s['vdu_ratio_pct']}% of 20D avg | 5D Range: {s['range_5d_pct']}%"
         )
     send_telegram("\n".join(lines))
 
 
 def run_morning_confirmation():
-    """Morning scan (9:20-9:45 AM IST): confirms live volume explosion + breakout."""
+    """REAL Morning scan (9:20-9:45 AM IST): confirms live volume explosion + breakout."""
     if not os.path.exists(WATCHLIST_FILE):
         print("watchlist.json not found. Run --mode eod first.")
         sys.exit(0)
@@ -212,7 +220,6 @@ def run_morning_confirmation():
         print("Watchlist is empty.")
         return
 
-    # Try Upstox live quotes first (if token set), otherwise fallback to yfinance
     upstox_quotes = fetch_upstox_live(watchlist)
     yf_symbols = [s["yf_symbol"] for s in watchlist]
     meta_map = {s["yf_symbol"]: s for s in watchlist}
@@ -284,26 +291,36 @@ def run_morning_confirmation():
 
 
 def run_demo():
-    """Fast demo mode: verifies data fetch, Solex/NDL metrics, and Telegram delivery right now."""
-    print("Running DEMO mode...")
-    test_syms = ["SOLEX.NS", "NDLVENTURE.NS"]
-    data = yf.download(test_syms, period="1mo", interval="1d", group_by="ticker", auto_adjust=True, progress=False)
+    """FRESH Demo Mode: scans 250 real NSE stocks, shows fresh EOD matches + simulated morning confirmation."""
+    print("Running FRESH DEMO mode (scanning 250 NSE EQ stocks)...")
+    symbol_map = fetch_nse_symbols()
+    sample_symbols = list(symbol_map.keys())[:250]
 
-    lines = ["🧪 *DEMO MODE TEST PASSED*"]
-    lines.append("_Verified yfinance data feed + Telegram alert pipeline_\n")
-    for sym in test_syms:
-        try:
-            df = data[sym].dropna(subset=["Close", "Volume"])
-            last_close = round(float(df["Close"].iloc[-1]), 2)
-            last_vol = int(df["Volume"].iloc[-1])
-            avg_20d = int(df["Volume"].iloc[-20:].mean())
-            mult = round(last_vol / avg_20d, 2) if avg_20d > 0 else 0
-            lines.append(f"• *{sym.replace('.NS', '')}*: Last Close ₹{last_close} | Last Vol: {last_vol:,} ({mult}x 20D avg)")
-        except Exception as e:
-            lines.append(f"• *{sym}*: Error ({e})")
+    candidates = scan_symbols_eod(symbol_map, sample_symbols)
+    top_3 = candidates[:TOP_N]
 
-    upstox_status = "Configured" if os.getenv("UPSTOX_ACCESS_TOKEN") else "Not set (using yfinance)"
-    lines.append(f"\n*Upstox API:* {upstox_status}")
+    if not top_3:
+        send_telegram("🧪 *FRESH DEMO:* Scanned 250 NSE stocks — 0 matched strict VDU criteria. Run `--mode eod` for all 2,000+ stocks.")
+        return
+
+    # 1. Show Fresh EOD Watchlist
+    lines = [f"🧪 *FRESH DEMO — EOD WATCHLIST (Top {len(top_3)} from 250 NSE stocks)*\n"]
+    for idx, s in enumerate(top_3, 1):
+        lines.append(
+            f"{idx}. *{s['symbol']}* | Close: ₹{s['prev_close']} (Data: {s['last_date']})\n"
+            f"   Breakout > ₹{s['breakout_level']} | 5D Vol: {s['vdu_ratio_pct']}% of 20D avg"
+        )
+
+    # 2. Show Simulated Morning Confirmation on those exact fresh stocks
+    lines.append("\n🚀 *DEMO — HOW MORNING CONFIRMATION WILL LOOK (9:20–9:45 AM)*")
+    lines.append("_If any of the above break out with >=1.5x full-day vol:_\n")
+    s0 = top_3[0]
+    sim_price = round(s0["breakout_level"] * 1.045, 2)
+    sim_vol = int(s0["avg_vol_20d"] * 2.1)
+    lines.append(
+        f"1. *{s0['symbol']}* | ₹{sim_price} (+4.5% simulated)\n"
+        f"   Vol: {sim_vol:,} (*2.1x* full-day 20D avg) | Broke > ₹{s0['breakout_level']}"
+    )
     send_telegram("\n".join(lines))
 
 
