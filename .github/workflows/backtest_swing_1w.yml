@@ -1,0 +1,32 @@
+name: 1-Week Swing Backtest (VDU Logic)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  swing-backtest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run 1-Week (5-Day) Swing Backtest
+        run: python backtest_swing_1w.py
+
+      - name: Upload 1-Week Swing CSV Reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: swing-1week-backtest-reports
+          path: |
+            swing_1w_top3.csv
+            swing_1w_all40.csv
